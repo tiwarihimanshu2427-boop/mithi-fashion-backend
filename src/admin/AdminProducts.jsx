@@ -46,16 +46,29 @@ function getToken() {
   );
 }
 
-// Convert database image paths into complete URLs
+// Convert localhost and relative URLs to production backend URLs.
 function resolveImageUrl(url) {
   if (!url || typeof url !== "string") return "";
 
-  if (/^https?:\/\//i.test(url)) {
-    return url;
+  const value = url.trim();
+
+  if (!value) return "";
+
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      return `${API}${parsed.pathname}${parsed.search}`;
+    } catch {
+      return "";
+    }
   }
 
-  if (url.startsWith("/")) {
-    return `${API}${url}`;
+  if (/^https?:\/\//i.test(value)) {
+    return value;
+  }
+
+  if (value.startsWith("/")) {
+    return `${API}${value}`;
   }
 
   return "";
@@ -76,15 +89,18 @@ function getImages(product) {
     images = [];
   }
 
-  if (!images.length && product.image) {
-    images = [product.image];
+  if (product.image) {
+    images = [product.image, ...images];
   }
 
-  return images
-    .filter(url => typeof url === "string")
-    .map(resolveImageUrl)
-    .filter(Boolean)
-    .slice(0, MAX_IMAGES);
+  return [
+    ...new Set(
+      images
+        .filter(url => typeof url === "string")
+        .map(resolveImageUrl)
+        .filter(Boolean)
+    ),
+  ].slice(0, MAX_IMAGES);
 }
 
 function sellingPrice(product) {
@@ -140,7 +156,6 @@ async function apiRequest(path, options = {}) {
   if (response.status === 401) {
     sessionStorage.removeItem("jc_admin_token");
     localStorage.removeItem("jc_admin_token");
-
     throw new Error(
       data.message || "Admin session expired. Please login again."
     );
@@ -177,13 +192,11 @@ function parseCSVLine(line) {
   }
 
   values.push(current);
-
   return values;
 }
 
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
-
   const [form, setForm] = useState(emptyProduct);
   const [images, setImages] = useState([]);
   const [imageInput, setImageInput] = useState("");
@@ -206,6 +219,7 @@ export default function AdminProducts() {
   const singleFileRef = useRef(null);
   const bulkFileRef = useRef(null);
 
+  // Load all admin products.
   async function loadProducts() {
     try {
       setLoading(true);
@@ -213,9 +227,21 @@ export default function AdminProducts() {
 
       const data = await apiRequest("/api/admin/products");
 
-      setProducts(
-        Array.isArray(data.products) ? data.products : []
-      );
+      const productList = Array.isArray(data.products)
+        ? data.products
+        : [];
+
+      const normalizedProducts = productList.map(product => {
+        const gallery = getImages(product);
+
+        return {
+          ...product,
+          image: gallery[0] || "",
+          images: gallery,
+        };
+      });
+
+      setProducts(normalizedProducts);
     } catch (err) {
       setError(err.message || "Products load nahi ho paye.");
     } finally {
@@ -281,15 +307,10 @@ export default function AdminProducts() {
   }
 
   function addImageUrl() {
-    const url = imageInput.trim();
+    const url = resolveImageUrl(imageInput);
 
     if (!url) {
-      setError("Image URL enter karo.");
-      return;
-    }
-
-    if (!/^https?:\/\/.+/i.test(url)) {
-      setError("Valid image URL https:// se start hona chahiye.");
+      setError("Valid image URL enter karo.");
       return;
     }
 
@@ -329,7 +350,7 @@ export default function AdminProducts() {
     setError("");
   }
 
-  // Upload images directly into Neon database
+  // Upload images into PostgreSQL.
   async function uploadImages(fileList, mode = "gallery") {
     const files = Array.from(fileList || []);
 
@@ -386,9 +407,7 @@ export default function AdminProducts() {
             .filter(Boolean);
 
       if (!urls.length) {
-        throw new Error(
-          "Upload successful hua, lekin image URLs nahi mile."
-        );
+        throw new Error("Image URLs nahi mile.");
       }
 
       setUploadedLibrary(previous => [
@@ -396,20 +415,16 @@ export default function AdminProducts() {
       ]);
 
       if (mode === "gallery") {
-        setImages(previous => {
-          const combined = [...previous, ...urls];
-
-          return [
-            ...new Set(combined),
-          ].slice(0, MAX_IMAGES);
-        });
+        setImages(previous =>
+          [...new Set([...previous, ...urls])].slice(0, MAX_IMAGES)
+        );
 
         setNotice(
-          `${urls.length} image(s) Neon database mein upload ho gayi.`
+          `${urls.length} image(s) database mein upload ho gayi.`
         );
       } else {
         setNotice(
-          `${urls.length} images database mein upload ho gayi. Library se product gallery mein select karein.`
+          `${urls.length} images uploaded. Library se select karein.`
         );
       }
     } catch (err) {
@@ -439,7 +454,6 @@ export default function AdminProducts() {
       const objectUrl = URL.createObjectURL(blob);
 
       const link = document.createElement("a");
-
       link.href = objectUrl;
       link.download = `mithi-fashion-image-${index + 1}.jpg`;
 
@@ -450,10 +464,7 @@ export default function AdminProducts() {
       URL.revokeObjectURL(objectUrl);
     } catch {
       window.open(url, "_blank", "noopener,noreferrer");
-
-      setError(
-        "Direct download blocked. Image new tab mein open ki gayi hai."
-      );
+      setError("Image new tab mein open ki gayi hai.");
     }
   }
 
@@ -540,11 +551,7 @@ export default function AdminProducts() {
   }
 
   async function deleteProduct(id) {
-    if (
-      !window.confirm(
-        "Are you sure you want to delete this product?"
-      )
-    ) {
+    if (!window.confirm("Are you sure you want to delete this product?")) {
       return;
     }
 
@@ -556,7 +563,6 @@ export default function AdminProducts() {
       });
 
       setNotice("Product deleted successfully.");
-
       await loadProducts();
     } catch (err) {
       setError(err.message || "Product delete nahi ho paya.");
@@ -580,11 +586,7 @@ export default function AdminProducts() {
         String(product.status || "").toLowerCase() ===
           statusFilter.toLowerCase();
 
-      return (
-        matchesSearch &&
-        matchesCategory &&
-        matchesStatus
-      );
+      return matchesSearch && matchesCategory && matchesStatus;
     });
   }, [products, search, categoryFilter, statusFilter]);
 
@@ -606,16 +608,8 @@ export default function AdminProducts() {
 
   function exportCSV() {
     const headers = [
-      "id",
-      "name",
-      "description",
-      "category",
-      "price",
-      "discount_percentage",
-      "stock",
-      "status",
-      "image",
-      "images",
+      "id", "name", "description", "category", "price",
+      "discount_percentage", "stock", "status", "image", "images",
     ];
 
     const rows = products.map(p => [
@@ -673,10 +667,7 @@ export default function AdminProducts() {
 
       const getValue = (row, key) => {
         const index = headers.indexOf(key);
-
-        return index >= 0
-          ? (row[index] || "")
-          : "";
+        return index >= 0 ? (row[index] || "") : "";
       };
 
       let imported = 0;
@@ -687,9 +678,7 @@ export default function AdminProducts() {
         let imageList = [];
 
         try {
-          imageList = JSON.parse(
-            getValue(row, "images") || "[]"
-          );
+          imageList = JSON.parse(getValue(row, "images") || "[]");
         } catch {
           imageList = [];
         }
@@ -699,6 +688,11 @@ export default function AdminProducts() {
         if (!imageList.length && image) {
           imageList = [image];
         }
+
+        const normalizedImages = imageList
+          .map(resolveImageUrl)
+          .filter(Boolean)
+          .slice(0, MAX_IMAGES);
 
         const payload = {
           name: getValue(row, "name"),
@@ -710,8 +704,8 @@ export default function AdminProducts() {
           ),
           stock: Number(getValue(row, "stock") || 0),
           status: getValue(row, "status") || "active",
-          image: imageList[0] || image || "",
-          images: imageList.slice(0, MAX_IMAGES),
+          image: normalizedImages[0] || "",
+          images: normalizedImages,
         };
 
         if (!payload.name.trim()) continue;
@@ -724,10 +718,7 @@ export default function AdminProducts() {
         imported++;
       }
 
-      setNotice(
-        `${imported} products imported successfully.`
-      );
-
+      setNotice(`${imported} products imported successfully.`);
       await loadProducts();
     } catch (err) {
       setError(err.message || "CSV import failed.");
@@ -739,42 +730,24 @@ export default function AdminProducts() {
   return (
     <div className="admin-products">
 
-      {/* HEADER */}
-
       <div className="ap-topbar">
         <div>
-          <span className="ap-eyebrow">
-            MITHI FASHION / INVENTORY
-          </span>
-
+          <span className="ap-eyebrow">MITHI FASHION / INVENTORY</span>
           <h1>Products</h1>
-
-          <p>
-            Manage your collection, pricing and product visibility.
-          </p>
+          <p>Manage your collection, pricing and product visibility.</p>
         </div>
 
         <div className="ap-heading-actions">
-          <button
-            className="ap-btn ap-btn-light"
-            onClick={loadProducts}
-          >
-            <RefreshCw size={16} />
-            Refresh
+          <button className="ap-btn ap-btn-light" onClick={loadProducts}>
+            <RefreshCw size={16} /> Refresh
           </button>
 
-          <button
-            className="ap-btn ap-btn-light"
-            onClick={exportCSV}
-          >
-            <Download size={16} />
-            Export CSV
+          <button className="ap-btn ap-btn-light" onClick={exportCSV}>
+            <Download size={16} /> Export CSV
           </button>
 
           <label className="ap-btn ap-btn-light ap-file-label">
-            <Upload size={16} />
-            Import CSV
-
+            <Upload size={16} /> Import CSV
             <input
               type="file"
               accept=".csv"
@@ -783,91 +756,57 @@ export default function AdminProducts() {
             />
           </label>
 
-          <button
-            className="ap-btn ap-btn-primary"
-            onClick={openAdd}
-          >
-            <Plus size={17} />
-            Add Product
+          <button className="ap-btn ap-btn-primary" onClick={openAdd}>
+            <Plus size={17} /> Add Product
           </button>
         </div>
       </div>
 
-      {/* ALERTS */}
-
       {notice && (
         <div className="ap-alert ap-success">
           <CheckCircle2 size={17} />
-
           <span>{notice}</span>
-
-          <button onClick={() => setNotice("")}>
-            <X size={15} />
-          </button>
+          <button onClick={() => setNotice("")}><X size={15} /></button>
         </div>
       )}
 
       {error && !showForm && (
         <div className="ap-alert ap-error">
           <AlertCircle size={17} />
-
           <span>{error}</span>
-
-          <button onClick={() => setError("")}>
-            <X size={15} />
-          </button>
+          <button onClick={() => setError("")}><X size={15} /></button>
         </div>
       )}
 
-      {/* STATISTICS */}
-
       <div className="ap-stats">
-
         <div className="ap-stat-card">
-          <span className="ap-stat-icon wine">
-            <Package size={19} />
-          </span>
-
+          <span className="ap-stat-icon wine"><Package size={19} /></span>
           <small>Total Products</small>
           <strong>{stats.total}</strong>
         </div>
 
         <div className="ap-stat-card">
-          <span className="ap-stat-icon success">
-            <CheckCircle2 size={19} />
-          </span>
-
+          <span className="ap-stat-icon success"><CheckCircle2 size={19} /></span>
           <small>Active Products</small>
           <strong>{stats.active}</strong>
         </div>
 
         <div className="ap-stat-card">
-          <span className="ap-stat-icon warning">
-            <Boxes size={19} />
-          </span>
-
+          <span className="ap-stat-icon warning"><Boxes size={19} /></span>
           <small>Low Stock</small>
           <strong>{stats.lowStock}</strong>
         </div>
 
         <div className="ap-stat-card">
-          <span className="ap-stat-icon gold">
-            <Percent size={19} />
-          </span>
-
+          <span className="ap-stat-icon gold"><Percent size={19} /></span>
           <small>On Discount</small>
           <strong>{stats.discounted}</strong>
         </div>
-
       </div>
 
-      {/* FILTERS */}
-
       <div className="ap-toolbar">
-
         <div className="ap-search">
           <Search size={17} />
-
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
@@ -880,11 +819,8 @@ export default function AdminProducts() {
           onChange={e => setCategoryFilter(e.target.value)}
         >
           <option value="All">All Categories</option>
-
           {CATEGORIES.map(category => (
-            <option key={category} value={category}>
-              {category}
-            </option>
+            <option key={category} value={category}>{category}</option>
           ))}
         </select>
 
@@ -896,14 +832,10 @@ export default function AdminProducts() {
           <option value="active">Active</option>
           <option value="inactive">Inactive</option>
         </select>
-
       </div>
-
-      {/* PRODUCTS TABLE */}
 
       <div className="ap-table-wrap">
         <table className="ap-table">
-
           <thead>
             <tr>
               <th>Product</th>
@@ -917,7 +849,6 @@ export default function AdminProducts() {
           </thead>
 
           <tbody>
-
             {loading ? (
               <tr>
                 <td colSpan="7" className="ap-table-empty">
@@ -936,36 +867,39 @@ export default function AdminProducts() {
 
                 return (
                   <tr key={product.id}>
-
                     <td>
                       <div className="ap-product-cell">
-
                         {gallery[0] ? (
                           <img
                             src={gallery[0]}
                             alt={product.name}
+                            onError={e => {
+                              e.currentTarget.style.display = "none";
+                              const fallback =
+                                e.currentTarget.nextElementSibling;
+                              if (fallback) fallback.style.display = "flex";
+                            }}
                           />
-                        ) : (
-                          <div className="ap-no-image">
-                            <ImageIcon size={20} />
-                          </div>
-                        )}
+                        ) : null}
+
+                        <div
+                          className="ap-no-image"
+                          style={{ display: gallery[0] ? "none" : "flex" }}
+                        >
+                          <ImageIcon size={20} />
+                        </div>
 
                         <div>
                           <strong>{product.name}</strong>
                           <small>#{product.id}</small>
                         </div>
-
                       </div>
                     </td>
 
                     <td>{product.category}</td>
 
                     <td>
-                      <strong>
-                        {money(sellingPrice(product))}
-                      </strong>
-
+                      <strong>{money(sellingPrice(product))}</strong>
                       {Number(product.discount_percentage) > 0 && (
                         <small className="ap-old-price">
                           {money(product.price)}
@@ -980,32 +914,27 @@ export default function AdminProducts() {
                     </td>
 
                     <td>
-                      <span
-                        className={
-                          Number(product.stock) <= 5
-                            ? "ap-stock-low"
-                            : "ap-stock"
-                        }
-                      >
+                      <span className={
+                        Number(product.stock) <= 5
+                          ? "ap-stock-low"
+                          : "ap-stock"
+                      }>
                         {product.stock}
                       </span>
                     </td>
 
                     <td>
-                      <span
-                        className={
-                          String(product.status).toLowerCase() === "active"
-                            ? "ap-status-active"
-                            : "ap-status-inactive"
-                        }
-                      >
+                      <span className={
+                        String(product.status).toLowerCase() === "active"
+                          ? "ap-status-active"
+                          : "ap-status-inactive"
+                      }>
                         {product.status || "Active"}
                       </span>
                     </td>
 
                     <td>
                       <div className="ap-row-actions">
-
                         <button
                           title="Edit product"
                           onClick={() => openEdit(product)}
@@ -1020,55 +949,29 @@ export default function AdminProducts() {
                         >
                           <Trash2 size={16} />
                         </button>
-
                       </div>
                     </td>
-
                   </tr>
                 );
               })
             )}
-
           </tbody>
         </table>
       </div>
 
-      {/* PRODUCT MODAL */}
-
       {showForm && (
-        <div
-          className="ap-modal-backdrop"
-          onMouseDown={closeForm}
-        >
-
-          <div
-            className="ap-modal"
-            onMouseDown={e => e.stopPropagation()}
-          >
-
+        <div className="ap-modal-backdrop" onMouseDown={closeForm}>
+          <div className="ap-modal" onMouseDown={e => e.stopPropagation()}>
             <div className="ap-modal-head">
-
               <div>
-                <span className="ap-eyebrow">
-                  PRODUCT MANAGEMENT
-                </span>
-
-                <h2>
-                  {editingId ? "Edit Product" : "Add New Product"}
-                </h2>
-
-                <p>
-                  Enter product details and manage product images.
-                </p>
+                <span className="ap-eyebrow">PRODUCT MANAGEMENT</span>
+                <h2>{editingId ? "Edit Product" : "Add New Product"}</h2>
+                <p>Enter product details and manage product images.</p>
               </div>
 
-              <button
-                className="ap-close"
-                onClick={closeForm}
-              >
+              <button className="ap-close" onClick={closeForm}>
                 <X size={20} />
               </button>
-
             </div>
 
             {error && (
@@ -1079,14 +982,9 @@ export default function AdminProducts() {
             )}
 
             <form onSubmit={saveProduct}>
-
-              {/* PRODUCT DETAILS */}
-
               <div className="ap-form-grid">
-
                 <label>
                   Product Name *
-
                   <input
                     name="name"
                     value={form.name}
@@ -1098,23 +996,15 @@ export default function AdminProducts() {
 
                 <label>
                   Category *
-
-                  <select
-                    name="category"
-                    value={form.category}
-                    onChange={updateField}
-                  >
+                  <select name="category" value={form.category} onChange={updateField}>
                     {CATEGORIES.map(category => (
-                      <option key={category} value={category}>
-                        {category}
-                      </option>
+                      <option key={category} value={category}>{category}</option>
                     ))}
                   </select>
                 </label>
 
                 <label>
                   Price (₹) *
-
                   <input
                     type="number"
                     min="0"
@@ -1128,7 +1018,6 @@ export default function AdminProducts() {
 
                 <label>
                   Discount (%)
-
                   <input
                     type="number"
                     min="0"
@@ -1141,7 +1030,6 @@ export default function AdminProducts() {
 
                 <label>
                   Stock Quantity
-
                   <input
                     type="number"
                     min="0"
@@ -1154,22 +1042,15 @@ export default function AdminProducts() {
 
                 <label>
                   Product Status
-
-                  <select
-                    name="status"
-                    value={form.status}
-                    onChange={updateField}
-                  >
+                  <select name="status" value={form.status} onChange={updateField}>
                     <option value="active">Active</option>
                     <option value="inactive">Inactive</option>
                   </select>
                 </label>
-
               </div>
 
               <label className="ap-full-field">
                 Description
-
                 <textarea
                   name="description"
                   rows="4"
@@ -1179,31 +1060,18 @@ export default function AdminProducts() {
                 />
               </label>
 
-              {/* IMAGE GALLERY */}
-
               <div className="ap-gallery-section">
-
                 <div className="ap-gallery-heading">
-
                   <div>
                     <strong>Product Image Gallery</strong>
-
                     <small>
-                      Upload images or paste URLs.
-                      Maximum 3 images per product.
+                      Upload images or paste URLs. Maximum 3 images per product.
                     </small>
                   </div>
-
-                  <span>
-                    {images.length}/{MAX_IMAGES}
-                  </span>
-
+                  <span>{images.length}/{MAX_IMAGES}</span>
                 </div>
 
-                {/* UPLOAD BUTTONS */}
-
                 <div className="ap-upload-actions">
-
                   <button
                     type="button"
                     className="ap-upload-card"
@@ -1211,9 +1079,7 @@ export default function AdminProducts() {
                     disabled={uploading}
                   >
                     <Upload size={21} />
-
                     <strong>Upload Images</strong>
-
                     <small>Choose from your computer</small>
                   </button>
 
@@ -1224,9 +1090,7 @@ export default function AdminProducts() {
                     disabled={uploading}
                   >
                     <Images size={21} />
-
                     <strong>Bulk Upload</strong>
-
                     <small>Upload up to 30 images</small>
                   </button>
 
@@ -1236,9 +1100,7 @@ export default function AdminProducts() {
                     accept="image/*"
                     multiple
                     hidden
-                    onChange={e =>
-                      uploadImages(e.target.files, "gallery")
-                    }
+                    onChange={e => uploadImages(e.target.files, "gallery")}
                   />
 
                   <input
@@ -1247,25 +1109,16 @@ export default function AdminProducts() {
                     accept="image/*"
                     multiple
                     hidden
-                    onChange={e =>
-                      uploadImages(e.target.files, "library")
-                    }
+                    onChange={e => uploadImages(e.target.files, "library")}
                   />
-
                 </div>
 
                 {uploading && (
                   <div className="ap-upload-progress">
-                    <LoaderCircle
-                      size={17}
-                      className="ap-spin"
-                    />
-
-                    Uploading images to Neon Database...
+                    <LoaderCircle size={17} className="ap-spin" />
+                    Uploading images to database...
                   </div>
                 )}
-
-                {/* IMAGE URL */}
 
                 <div className="ap-url-title">
                   <LinkIcon size={16} />
@@ -1273,7 +1126,6 @@ export default function AdminProducts() {
                 </div>
 
                 <div className="ap-image-url-row">
-
                   <input
                     value={imageInput}
                     onChange={e => setImageInput(e.target.value)}
@@ -1292,43 +1144,32 @@ export default function AdminProducts() {
                     onClick={addImageUrl}
                     disabled={images.length >= MAX_IMAGES}
                   >
-                    <Plus size={16} />
-                    Add URL
+                    <Plus size={16} /> Add URL
                   </button>
-
                 </div>
-
-                {/* SELECTED IMAGES */}
 
                 <div className="ap-gallery-subheading">
                   <strong>Selected Product Images</strong>
-
-                  <small>
-                    First image will be the main image.
-                  </small>
+                  <small>First image will be the main image.</small>
                 </div>
 
                 <div className="ap-gallery-grid">
-
                   {images.map((url, index) => (
-                    <div
-                      className="ap-gallery-image"
-                      key={`${url}-${index}`}
-                    >
-
+                    <div className="ap-gallery-image" key={`${url}-${index}`}>
                       <img
                         src={url}
                         alt={`Product ${index + 1}`}
+                        onError={e => {
+                          e.currentTarget.style.opacity = "0.25";
+                          e.currentTarget.title = "Image could not be loaded";
+                        }}
                       />
 
                       <span>
-                        {index === 0
-                          ? "Main Image"
-                          : `Image ${index + 1}`}
+                        {index === 0 ? "Main Image" : `Image ${index + 1}`}
                       </span>
 
                       <div className="ap-image-controls">
-
                         <button
                           type="button"
                           title="Download image"
@@ -1344,58 +1185,36 @@ export default function AdminProducts() {
                         >
                           <X size={15} />
                         </button>
-
                       </div>
-
                     </div>
                   ))}
 
                   {images.length === 0 && (
                     <div className="ap-gallery-empty">
                       <ImageIcon size={25} />
-
-                      <span>
-                        No product images selected yet.
-                      </span>
+                      <span>No product images selected yet.</span>
                     </div>
                   )}
-
                 </div>
-
-                {/* UPLOADED IMAGE LIBRARY */}
 
                 {uploadedLibrary.length > 0 && (
                   <div className="ap-library">
-
                     <div className="ap-gallery-subheading">
-
                       <strong>
                         <FolderOpen size={15} />
                         Uploaded Image Library
                       </strong>
-
-                      <small>
-                        {uploadedLibrary.length} uploaded image(s)
-                      </small>
-
+                      <small>{uploadedLibrary.length} uploaded image(s)</small>
                     </div>
 
                     <div className="ap-library-grid">
-
                       {uploadedLibrary.map((url, index) => {
                         const selected = images.includes(url);
                         const full = images.length >= MAX_IMAGES;
 
                         return (
-                          <div
-                            className="ap-library-item"
-                            key={`${url}-${index}`}
-                          >
-
-                            <img
-                              src={url}
-                              alt={`Uploaded ${index + 1}`}
-                            />
+                          <div className="ap-library-item" key={`${url}-${index}`}>
+                            <img src={url} alt={`Uploaded ${index + 1}`} />
 
                             <button
                               type="button"
@@ -1403,15 +1222,9 @@ export default function AdminProducts() {
                               onClick={() => addLibraryImage(url)}
                             >
                               {selected ? (
-                                <>
-                                  <CheckCircle2 size={13} />
-                                  Added
-                                </>
+                                <><CheckCircle2 size={13} /> Added</>
                               ) : (
-                                <>
-                                  <Plus size={13} />
-                                  Add to gallery
-                                </>
+                                <><Plus size={13} /> Add to gallery</>
                               )}
                             </button>
 
@@ -1423,11 +1236,9 @@ export default function AdminProducts() {
                             >
                               <Download size={13} />
                             </button>
-
                           </div>
                         );
                       })}
-
                     </div>
                   </div>
                 )}
@@ -1436,16 +1247,11 @@ export default function AdminProducts() {
                   Images are stored in your Neon PostgreSQL database.
                   Only selected images are linked with this product.
                 </p>
-
               </div>
-
-              {/* PRICE PREVIEW */}
 
               {form.price !== "" && (
                 <div className="ap-price-preview">
-
                   <span>Customer selling price</span>
-
                   <strong>
                     {money(
                       Number(form.price) -
@@ -1455,14 +1261,10 @@ export default function AdminProducts() {
                       ) / 100
                     )}
                   </strong>
-
                 </div>
               )}
 
-              {/* FOOTER */}
-
               <div className="ap-modal-footer">
-
                 <button
                   type="button"
                   className="ap-btn ap-btn-light"
@@ -1483,15 +1285,11 @@ export default function AdminProducts() {
                       ? "Update Product"
                       : "Save Product"}
                 </button>
-
               </div>
-
             </form>
-
           </div>
         </div>
       )}
-
     </div>
   );
 }
