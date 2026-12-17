@@ -5,6 +5,8 @@ import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 
+import initializeDatabase from "./config/initDb.js";
+
 // =====================================
 // ENVIRONMENT CONFIGURATION
 // =====================================
@@ -165,24 +167,33 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log("");
-  console.log("======================================");
-  console.log("       MITHI FASHION BACKEND");
-  console.log("======================================");
-  console.log(`Server Port: ${PORT}`);
-  console.log(`Environment: ${process.env.NODE_ENV || "development"}`);
-  console.log("--------------------------------------");
-  console.log("Customer Auth:    /api/auth");
-  console.log("Public Products:  /api/products");
-  console.log("Customer Orders:  /api/orders");
-  console.log("Admin Login:      /api/admin/login");
-  console.log("Admin Dashboard:  /api/admin/dashboard");
-  console.log("Admin Products:   /api/admin/products");
-  console.log("Admin Orders:     /api/admin/orders");
-  console.log("Health Check:     /api/health");
-  console.log("======================================");
-  console.log("");
-});
+async function startServer() {
+  try {
+    // Initialize database before accepting requests
+    await initializeDatabase();
+
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log("======================================");
+      console.log("       MITHI FASHION BACKEND");
+      console.log("======================================");
+      console.log(`Server Port: ${PORT}`);
+      console.log(`Environment: ${process.env.NODE_ENV || "development"}`);
+      console.log("Database initialized successfully.");
+      console.log("Customer Auth:    /api/auth");
+      console.log("Public Products:  /api/products");
+      console.log("Customer Orders:  /api/orders");
+      console.log("Admin Login:      /api/admin/login");
+      console.log("Admin Products:   /api/admin/products");
+      console.log("Admin Orders:     /api/admin/orders");
+      console.log("Health Check:     /api/health");
+      console.log("======================================");
+    });
+  } catch (error) {
+    console.error("Backend startup failed:", error);
+    process.exit(1);
+  }
+}
+
+startServer();
 
 export default app;
